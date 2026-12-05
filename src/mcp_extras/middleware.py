@@ -32,30 +32,9 @@ from typing import Any
 
 import mcp.types as mt
 from fastmcp.server.middleware import Middleware, MiddlewareContext
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 from .audit import AuditLogger, _Timer
-
-
-class _DenyResult(ToolResult):
-    """ToolResult subclass that carries isError=True for denied/blocked tool calls.
-
-    FastMCP's on_call_tool must return ToolResult (not mt.CallToolResult), and
-    to_mcp_result() must produce a CallToolResult with isError=True so the MCP
-    client sees a proper error response rather than a success with deny text.
-    """
-
-    isError: bool = True  # type: ignore[assignment]  # extra field via model_config
-
-    model_config = {"extra": "allow"}
-
-    def to_mcp_result(self):  # type: ignore[override]
-        return mt.CallToolResult(
-            content=self.content,
-            isError=True,
-        )
-
-
 from .engines import (  # noqa: E402
     ApprovalContext,
     ApprovalEngine,
@@ -172,7 +151,7 @@ def _risk_level(
 ) -> str:
     """Classify tool risk as 'high', 'medium', 'low', or 'unknown'."""
     tokens = _word_tokens(tool_name)
-    destructive = annotations.destructiveHint if annotations else False
+    destructive = annotations.destructive_hint if annotations else False
 
     if destructive or any(w in _HIGH_RISK_WORDS for w in tokens):
         return "high"
@@ -228,8 +207,8 @@ def _needs_approval(
     if mode == "all":
         return True
 
-    read_only = annotations.readOnlyHint if annotations else False
-    destructive = annotations.destructiveHint if annotations else False
+    read_only = annotations.read_only_hint if annotations else False
+    destructive = annotations.destructive_hint if annotations else False
 
     if mode == "annotated":
         return bool(destructive)
@@ -254,7 +233,7 @@ def _resolve_annotations(
     base: dict = {}
     if tool and tool.annotations:
         try:
-            base = tool.annotations.model_dump(exclude_none=True)
+            base = tool.annotations.model_dump(by_alias=True, exclude_none=True)
         except AttributeError:
             base = {}
 
@@ -262,14 +241,14 @@ def _resolve_annotations(
     if not overrides:
         return tool.annotations if tool else None
 
+    # Wire/config keys are camelCase (destructiveHint); the SDK model accepts aliases.
     merged = {**base, **overrides}
-    return mt.ToolAnnotations(
-        **{k: v for k, v in merged.items() if k in mt.ToolAnnotations.model_fields}
-    )
+    return mt.ToolAnnotations.model_validate(merged)
 
 
-def _deny(message: str) -> _DenyResult:
-    return _DenyResult(content=[mt.TextContent(type="text", text=message)])
+def _deny(message: str) -> ToolResult:
+    # is_error=True so clients see a real tool error, not a success carrying deny text.
+    return ToolResult(content=[mt.TextContent(type="text", text=message)], is_error=True)
 
 
 # ── Main middleware ───────────────────────────────────────────────────────────

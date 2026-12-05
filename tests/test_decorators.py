@@ -265,4 +265,4 @@ class TestDecoratorPolicyIntegration:
         result = await mw.on_call_tool(ctx, call_next)
 
         fctx.elicit.assert_not_awaited()
-        assert result.isError is True
+        assert result.is_error is True

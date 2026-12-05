@@ -22,24 +22,24 @@ from mcp_extras.channel import (
 class TestNotifHelper:
     def test_builds_session_message(self):
         msg = _notif("notifications/claude/channel", {"content": "hello", "meta": {"k": "v"}})
-        root = msg.message.root
+        root = msg.message
         assert root.method == "notifications/claude/channel"
         assert root.params["content"] == "hello"
         assert root.params["meta"]["k"] == "v"
 
     def test_builds_tools_list_changed(self):
         msg = _notif("notifications/tools/list_changed", {})
-        assert msg.message.root.method == "notifications/tools/list_changed"
+        assert msg.message.method == "notifications/tools/list_changed"
 
     def test_builds_permission_verdict(self):
         msg = _notif(_PERMISSION_VERDICT_METHOD, {"request_id": "abcde", "behavior": "allow"})
-        root = msg.message.root
+        root = msg.message
         assert root.params["request_id"] == "abcde"
         assert root.params["behavior"] == "allow"
 
     def test_empty_meta(self):
         msg = _notif(_CHANNEL_METHOD, {"content": "hi", "meta": {}})
-        assert msg.message.root.params["meta"] == {}
+        assert msg.message.params["meta"] == {}
 
 
 # ── ChannelServer init ───────────────────────────────────────────
@@ -152,7 +152,7 @@ class TestContentTransformer:
         with pytest.raises(asyncio.CancelledError):
             await drain_task
 
-        params = mock_ws.send.call_args[0][0].message.root.params
+        params = mock_ws.send.call_args[0][0].message.params
         assert params["content"] == "my *** data"
         assert params["meta"]["masked"] == "true"
 
@@ -167,7 +167,7 @@ class TestContentTransformer:
         with pytest.raises(asyncio.CancelledError):
             await drain_task
 
-        assert mock_ws.send.call_args[0][0].message.root.params["content"] == "raw content"
+        assert mock_ws.send.call_args[0][0].message.params["content"] == "raw content"
 
 
 # ── Notify ────────────────────────────────────────────────────────
@@ -228,7 +228,7 @@ class TestDrainNotifications:
             await drain_task
 
         mock_ws.send.assert_called_once()
-        params = mock_ws.send.call_args[0][0].message.root.params
+        params = mock_ws.send.call_args[0][0].message.params
         assert params["content"] == "hello world"
         assert params["meta"]["type"] == "test"
 
@@ -243,7 +243,7 @@ class TestDrainNotifications:
         with pytest.raises(asyncio.CancelledError):
             await drain_task
 
-        assert mock_ws.send.call_args[0][0].message.root.method == "notifications/tools/list_changed"
+        assert mock_ws.send.call_args[0][0].message.method == "notifications/tools/list_changed"
 
     async def test_sets_write_stream(self):
         ch = ChannelServer("test")
@@ -270,7 +270,7 @@ class TestDrainNotifications:
             await drain_task
 
         assert mock_ws.send.call_count == 3
-        contents = [c.args[0].message.root.params["content"] for c in mock_ws.send.call_args_list]
+        contents = [c.args[0].message.params["content"] for c in mock_ws.send.call_args_list]
         assert contents == ["first", "second", "third"]
 
     async def test_send_failure_does_not_crash(self):
@@ -301,7 +301,7 @@ class TestDrainNotifications:
             await drain_task
 
         assert mock_ws.send.call_count == 3
-        methods = [c.args[0].message.root.method for c in mock_ws.send.call_args_list]
+        methods = [c.args[0].message.method for c in mock_ws.send.call_args_list]
         assert methods[0] == _CHANNEL_METHOD
         assert methods[1] == "notifications/tools/list_changed"
         assert methods[2] == _CHANNEL_METHOD
@@ -333,7 +333,7 @@ class TestPermissionVerdict:
 
         await ch.send_permission_verdict("abcde", "allow")
 
-        params = mock_ws.send.call_args[0][0].message.root.params
+        params = mock_ws.send.call_args[0][0].message.params
         assert params["request_id"] == "abcde"
         assert params["behavior"] == "allow"
 
@@ -343,7 +343,7 @@ class TestPermissionVerdict:
         ch._write_stream = mock_ws
 
         await ch.send_permission_verdict("fghij", "deny")
-        assert mock_ws.send.call_args[0][0].message.root.params["behavior"] == "deny"
+        assert mock_ws.send.call_args[0][0].message.params["behavior"] == "deny"
 
     async def test_no_stream_is_noop(self):
         ch = ChannelServer("test")
@@ -422,7 +422,7 @@ class TestEndToEnd:
         with pytest.raises(asyncio.CancelledError):
             await drain_task
 
-        root = mock_ws.send.call_args[0][0].message.root
+        root = mock_ws.send.call_args[0][0].message
         assert root.jsonrpc == "2.0"
         assert root.method == _CHANNEL_METHOD
         assert root.params["content"] == "user says hello"
@@ -435,7 +435,7 @@ class TestEndToEnd:
 
         await ch.send_permission_verdict("xyzwk", "allow")
 
-        root = mock_ws.send.call_args[0][0].message.root
+        root = mock_ws.send.call_args[0][0].message
         assert root.method == _PERMISSION_VERDICT_METHOD
         assert root.params["request_id"] == "xyzwk"
 
@@ -472,6 +472,7 @@ class TestEndToEnd:
 
         def redact_phones(content, meta):
             import re
+
             return re.sub(r"\d{10,}", "[REDACTED]", content), meta
 
         ch.set_content_transformer(redact_phones)
@@ -486,6 +487,6 @@ class TestEndToEnd:
             await drain_task
 
         assert mock_ws.send.call_count == 2
-        first = mock_ws.send.call_args_list[0].args[0].message.root.params["content"]
+        first = mock_ws.send.call_args_list[0].args[0].message.params["content"]
         assert "[REDACTED]" in first
         assert "1234567890" not in first

@@ -82,7 +82,7 @@ uv add mcp-extras
 pip install mcp-extras[channel]
 ```
 
-Requires Python 3.11+, FastMCP >= 3.0.
+Requires Python 3.11+, FastMCP >= 4.2 (MCP Python SDK 2.x).
 
 Dependencies: `fastmcp`, `httpx`, `pydantic`, `pydantic-settings`, `click`, `rich`.
 Optional (channel SSE): `uvicorn`, `starlette`.
@@ -596,7 +596,7 @@ audit = AuditLogger(None, dry_run=True)
 
 - **[olivetin-mcp](https://github.com/vaddisrinivas/olivetin-mcp)** — Hardened MCP server for OliveTin with built-in approval (uses this library's approval patterns)
 - **[Model Context Protocol](https://modelcontextprotocol.io/)** — The open standard for AI tool integration. [Spec](https://spec.modelcontextprotocol.io/) | [GitHub](https://github.com/modelcontextprotocol)
-- **[FastMCP](https://github.com/jlowin/fastmcp)** — The Python MCP framework this library builds on
+- **[FastMCP](https://github.com/PrefectHQ/fastmcp)** — The Python MCP framework this library builds on
 - **[OliveTin](https://github.com/OliveTin/OliveTin)** — Safe, parameterized shell action execution with web UI
 - **[nanoclaw](https://github.com/vaddisrinivas/nanoclaw)** — WhatsApp bridge (Baileys) with approvals API
 - **[OpenClaw](https://github.com/AgentrDev/openclaw)** — Another approach to AI agent orchestration

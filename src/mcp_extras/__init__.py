@@ -17,7 +17,7 @@ Channel SDK (push events into Claude Code sessions)::
 See README for full documentation.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .audit import AuditLogger
 from .channel import ChannelServer

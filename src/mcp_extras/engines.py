@@ -306,7 +306,7 @@ class WhatsAppEngine(ApprovalEngine):
             if len(short) > 200:
                 short = short[:200] + "…"
             lines.append(f"🔧 Args: {short}")
-        if ctx.annotations and getattr(ctx.annotations, "destructiveHint", False):
+        if ctx.annotations and getattr(ctx.annotations, "destructive_hint", False):
             lines.append("⚠️ Marked destructive by server")
         lines.extend(["", f"Reply with: {self._APPROVE}  or  {self._DENY}"])
         return "\n".join(lines)
@@ -725,11 +725,11 @@ def _build_elicitation_message(
 
     hints: list[str] = []
     if annotations:
-        if annotations.destructiveHint:
+        if annotations.destructive_hint:
             hints.append("⚠️ marked **destructive** by server")
-        if annotations.readOnlyHint:
+        if annotations.read_only_hint:
             hints.append("✅ marked **read-only** by server")
-        if getattr(annotations, "idempotentHint", None):
+        if getattr(annotations, "idempotent_hint", None):
             hints.append("♻️ idempotent")
     if hints:
         lines.append("  ".join(hints))

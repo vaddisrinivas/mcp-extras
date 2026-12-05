@@ -150,20 +150,20 @@ class TestResolveAnnotations:
         tool = mt.Tool(name="t", inputSchema={})
         result = _resolve_annotations("t", tool, {"t": {"destructiveHint": True}})
         assert result is not None
-        assert result.destructiveHint is True
+        assert result.destructive_hint is True
 
     def test_override_read_only_hint(self):
         tool = mt.Tool(name="t", inputSchema={}, annotations=_ann(destructive=True))
         result = _resolve_annotations("t", tool, {"t": {"readOnlyHint": True}})
         assert result is not None
-        assert result.readOnlyHint is True
+        assert result.read_only_hint is True
 
     def test_override_is_case_insensitive_via_middleware(self):
         # custom_annotations keys are pre-lowercased in ServerConfig
         tool = mt.Tool(name="MyTool", inputSchema={})
         result = _resolve_annotations("MyTool", tool, {"mytool": {"destructiveHint": True}})
         assert result is not None
-        assert result.destructiveHint is True
+        assert result.destructive_hint is True
 
     def test_no_tool_no_override_returns_none(self):
         assert _resolve_annotations("t", None, {}) is None
@@ -171,7 +171,7 @@ class TestResolveAnnotations:
     def test_no_tool_with_override_returns_annotation(self):
         result = _resolve_annotations("t", None, {"t": {"readOnlyHint": True}})
         assert result is not None
-        assert result.readOnlyHint is True
+        assert result.read_only_hint is True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -262,7 +262,7 @@ class TestNeedsApproval:
 class TestDenyHelper:
     def test_returns_error_result(self):
         result = _deny("blocked")
-        assert result.isError is True
+        assert result.is_error is True
         assert any("blocked" in c.text for c in result.content if hasattr(c, "text"))
 
 
@@ -336,7 +336,7 @@ class TestMiddlewareOnCallTool:
         result = await mw.on_call_tool(ctx, call_next)
 
         call_next.assert_awaited_once()
-        assert not result.isError
+        assert not result.is_error
 
     async def test_approval_cache_skips_second_prompt(self):
         engine = AsyncMock()
@@ -378,7 +378,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, call_next)
 
-        assert not result.isError
+        assert not result.is_error
         assert engine.request_approval.await_count == 2
 
     async def test_write_tool_denied_returns_error(self):
@@ -390,7 +390,7 @@ class TestMiddlewareOnCallTool:
         result = await mw.on_call_tool(ctx, call_next)
 
         call_next.assert_not_awaited()
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_declined_elicitation_returns_error(self):
         mw = _middleware(mode="destructive", server_name="test")
@@ -399,7 +399,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_cancelled_elicitation_returns_error(self):
         mw = _middleware(mode="destructive", server_name="test")
@@ -408,7 +408,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_always_deny_blocks_without_elicitation(self):
         mw = _middleware(mode="destructive", always_deny=["dangerous_tool"], server_name="test")
@@ -417,7 +417,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, call_next)
 
-        assert result.isError is True
+        assert result.is_error is True
         call_next.assert_not_awaited()
 
     async def test_indeterminate_retries_then_approves(self):
@@ -436,7 +436,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, call_next)
 
-        assert result.isError is False
+        assert result.is_error is False
         assert engine.request_approval.await_count == 2
         call_next.assert_awaited_once()
 
@@ -472,7 +472,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, call_next)
 
-        assert result.isError is True
+        assert result.is_error is True
         call_next.assert_not_awaited()
 
     async def test_allow_pattern_bypasses_elicitation(self):
@@ -513,7 +513,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_elicitation_not_supported_returns_error(self):
         mw = _middleware(mode="destructive", server_name="test")
@@ -522,7 +522,7 @@ class TestMiddlewareOnCallTool:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_custom_annotation_override_marks_tool_destructive(self):
         mw = _middleware(

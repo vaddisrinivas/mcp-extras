@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from fastmcp import FastMCP
 
-from mcp_approval_proxy import ApprovalMiddleware
-from mcp_approval_proxy.engines import WebhookEngine
+from mcp_extras import ApprovalMiddleware
+from mcp_extras.engines import WebhookEngine
 
 # ── Hello World MCP server ──────────────────────────────────────────────────
 

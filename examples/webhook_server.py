@@ -32,13 +32,13 @@ class Handler(BaseHTTPRequestHandler):
                 break
 
         print(f"\n{'=' * 60}")
-        print(f"APPROVAL REQUEST RECEIVED")
+        print("APPROVAL REQUEST RECEIVED")
         print(f"{tool}")
         print(f"{'=' * 60}")
-        print(f"\nRun one of these:\n")
-        print(f"  curl -s http://127.0.0.1:9999/approve")
-        print(f"  curl -s http://127.0.0.1:9999/deny")
-        print(f"\nWaiting...\n")
+        print("\nRun one of these:\n")
+        print("  curl -s http://127.0.0.1:9999/approve")
+        print("  curl -s http://127.0.0.1:9999/deny")
+        print("\nWaiting...\n")
 
         _event.clear()
         _event.wait(timeout=120)
