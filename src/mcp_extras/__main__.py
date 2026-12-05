@@ -37,6 +37,9 @@ Examples::
 
     # 30-second elicitation timeout, auto-deny on timeout
     approval-proxy --upstream ./mcp.json --timeout 30 --timeout-action deny
+
+    # Durable approvals: idempotent effects journal + JSON policy file
+    approval-proxy --upstream ./mcp.json --journal ./effects.sqlite3 --policy ./policy.json
 """
 
 from __future__ import annotations
@@ -209,6 +212,29 @@ def _is_pattern(s: str) -> bool:
     show_default=False,
 )
 @click.option(
+    "--journal",
+    type=click.Path(dir_okay=False),
+    default=None,
+    metavar="FILE",
+    help="SQLite effects journal: completed calls are replayed, never re-executed",
+    show_default=False,
+)
+@click.option(
+    "--policy",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    metavar="FILE",
+    help="JSON approval policy (read/standing/denied tools); replaces --mode decisions",
+    show_default=False,
+)
+@click.option(
+    "--schema-revision",
+    default=None,
+    metavar="REV",
+    help="Revision string mixed into journal idempotency keys",
+    show_default=False,
+)
+@click.option(
     "--transport",
     default="stdio",
     type=click.Choice(["stdio", "sse", "streamable-http"]),
@@ -250,6 +276,9 @@ def main(
     approval_dedupe_arg_keys: str | None,
     dry_run: bool,
     audit_log: str | None,
+    journal: str | None,
+    policy: str | None,
+    schema_revision: str | None,
     transport: str,
     host: str,
     port: int,
@@ -278,6 +307,9 @@ def main(
                 approval_dedupe_arg_keys=approval_dedupe_arg_keys,
                 dry_run=dry_run,
                 audit_log=audit_log,
+                journal=journal,
+                policy=policy,
+                schema_revision=schema_revision,
                 transport=transport,
                 host=host,
                 port=port,
@@ -313,6 +345,9 @@ async def _run(
     transport: str,
     host: str,
     port: int,
+    journal: str | None = None,
+    policy: str | None = None,
+    schema_revision: str | None = None,
 ) -> None:
     """Async run implementation."""
     servers, file_proxy_cfg = load_upstream_config(Path(upstream))
@@ -387,6 +422,12 @@ async def _run(
             if approval_dedupe_arg_keys
             else file_proxy_cfg.approval_dedupe_arg_keys
         ),
+        journal_path=journal or file_proxy_cfg.journal_path,
+        policy_path=policy or file_proxy_cfg.policy_path,
+        policy_check_permissions=file_proxy_cfg.policy_check_permissions,
+        schema_revision=(
+            schema_revision if schema_revision is not None else file_proxy_cfg.schema_revision
+        ),
     )
 
     # Flatten allow/deny tuples and split comma-separated values
@@ -413,6 +454,10 @@ async def _run(
         flags.append("DRY-RUN")
     if proxy_cfg.audit_log:
         flags.append(f"audit→{proxy_cfg.audit_log}")
+    if proxy_cfg.journal_path:
+        flags.append(f"journal→{proxy_cfg.journal_path}")
+    if proxy_cfg.policy_path:
+        flags.append(f"policy→{proxy_cfg.policy_path}")
     flag_str = f"  [{', '.join(flags)}]" if flags else ""
 
     console.print(

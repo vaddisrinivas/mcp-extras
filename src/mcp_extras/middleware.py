@@ -28,6 +28,7 @@ import json
 import re
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import mcp.types as mt
@@ -40,6 +41,8 @@ from .engines import (  # noqa: E402
     ApprovalEngine,
     ElicitationEngine,  # re-exported for backward compat
 )
+from .journal import EffectJournal, EffectState, canonical_json, effect_key, freeze_args
+from .policy import ApprovalPolicy, PolicyError
 
 _VALID_DEDUPE_FIELDS = {"server", "tool", "args", "risk"}
 
@@ -296,6 +299,24 @@ class ApprovalMiddleware(Middleware):
         :class:`~mcp_extras.audit.AuditLogger` instance.
     server_name:
         Display name for this upstream (used in messages and audit log).
+    journal:
+        Optional :class:`~mcp_extras.journal.EffectJournal`.  Approved and
+        standing calls become idempotent: a repeat of a completed call returns
+        the stored result; uncertain outcomes are never retried.
+    policy:
+        Optional :class:`~mcp_extras.policy.ApprovalPolicy` or path to a JSON
+        policy file (re-read on every call; load errors deny).  When set, the
+        policy decides read / standing / approve / deny instead of ``mode``;
+        ``always_deny`` / ``deny_patterns`` still block first.
+    policy_check_permissions:
+        Refuse a policy file that is a symlink, foreign-owned or group/other
+        writable.
+    schema_revision:
+        Mixed into journal keys so a tool schema change starts a new key space.
+    freeze_arguments:
+        Dispatch a strict-JSON deep copy of the arguments captured before
+        approval, and re-check policy just before dispatch.  Implied by
+        ``journal`` or ``policy``.
     """
 
     def __init__(
@@ -321,8 +342,18 @@ class ApprovalMiddleware(Middleware):
         approval_retry_max_backoff_seconds: float = 5.0,
         approval_dedupe_key_fields: list[str] | None = None,
         approval_dedupe_arg_keys: list[str] | None = None,
+        journal: EffectJournal | None = None,
+        policy: ApprovalPolicy | str | Path | None = None,
+        policy_check_permissions: bool = False,
+        schema_revision: str = "",
+        freeze_arguments: bool = False,
     ) -> None:
         self.mode = mode
+        self.journal = journal
+        self.policy = policy
+        self.policy_check_permissions = policy_check_permissions
+        self.schema_revision = schema_revision
+        self.freeze_arguments = freeze_arguments or journal is not None or policy is not None
         self.always_allow = frozenset(t.lower() for t in (always_allow or []))
         self.always_deny = frozenset(t.lower() for t in (always_deny or []))
         self.allow_patterns = [p.lower() for p in (allow_patterns or [])]
@@ -412,6 +443,88 @@ class ApprovalMiddleware(Middleware):
         if not self.explain_decisions:
             return f"❌ Tool call `{tool_name}` denied."
         return f"❌ Tool call `{tool_name}` denied. {reason} (risk={risk}, mode={self.mode})"
+
+    # ── Durable approvals (opt-in) ────────────────────────────────────────────
+
+    def _load_policy(self) -> ApprovalPolicy | None:
+        if self.policy is None or isinstance(self.policy, ApprovalPolicy):
+            return self.policy
+        return ApprovalPolicy.load(self.policy, check_permissions=self.policy_check_permissions)
+
+    def _policy_verdict(self, tool_name: str, args: dict) -> str | None:
+        """Policy verdict, ``None`` without a policy; load errors yield ``deny``."""
+        if self.policy is None:
+            return None
+        try:
+            policy = self._load_policy()
+        except PolicyError as exc:
+            print(f"[approval-proxy] policy unavailable, denying: {exc}", file=sys.stderr)
+            return "deny"
+        assert policy is not None
+        return policy.decide(tool_name, args)
+
+    async def _dispatch(
+        self,
+        context: MiddlewareContext[mt.CallToolRequestParams],
+        call_next: Any,
+        frozen: dict | None,
+        *,
+        journal_key: str | None = None,
+        approved_args: dict | None = None,
+        reply_id: str | None = None,
+    ) -> ToolResult:
+        """Forward the call; with frozen args, re-check and journal it."""
+        if frozen is None:
+            return await call_next(context)
+        tool_name = context.message.name
+        encoded = canonical_json(frozen)
+        changed = approved_args is not None and canonical_json(approved_args) != encoded
+        if changed or self._policy_verdict(tool_name, frozen) == "deny":
+            if journal_key is not None and self.journal is not None:
+                self.journal.deny(journal_key)
+            return _deny(f"❌ Tool call `{tool_name}` denied: policy or arguments changed.")
+        message = context.message.model_copy(update={"arguments": freeze_args(frozen)})
+        frozen_context = context.copy(message=message)
+        if journal_key is None or self.journal is None:
+            return await call_next(frozen_context)
+        try:
+            self.journal.start(journal_key, reply_id)
+        except RuntimeError as exc:
+            self.journal.deny(journal_key)
+            return _deny(f"❌ Tool call `{tool_name}` denied: {exc}.")
+        try:
+            result = await call_next(frozen_context)
+        except BaseException:
+            self.journal.mark_unknown(journal_key)
+            raise
+        try:
+            if getattr(result, "is_error", False):
+                raise RuntimeError("tool reported an error; outcome uncertain")
+            self.journal.finish(journal_key, result)
+        except Exception:
+            self.journal.mark_unknown(journal_key)
+        return result
+
+    def _journal_begin(self, tool_name: str, frozen: dict) -> tuple[str, ToolResult | None]:
+        """Claim a journal key; return ``(key, early_result)``.
+
+        ``early_result`` is the stored result of a completed identical call,
+        or a deny result for an in-flight / uncertain one.
+        """
+        assert self.journal is not None
+        key = effect_key(self.server_name, tool_name, frozen, self.schema_revision)
+        entry, fresh = self.journal.begin(key)
+        if fresh:
+            return key, None
+        if entry.state is EffectState.DONE and entry.result is not None:
+            stored = entry.tool_result()
+            assert stored is not None
+            return key, stored
+        state = entry.state.value.lower()
+        return key, _deny(
+            f"❌ Tool call `{tool_name}` not executed: an identical call is {state}; "
+            "do not retry until it is reconciled."
+        )
 
     # ── Server introspection ──────────────────────────────────────────────────
 
@@ -507,6 +620,19 @@ class ApprovalMiddleware(Middleware):
             frozenset(self._force_approve),
         )
 
+        # ── Opt-in: frozen arguments + policy file ────────────────────────────
+        frozen: dict | None = None
+        if self.freeze_arguments:
+            try:
+                frozen = freeze_args(tool_args)
+            except ValueError as exc:
+                return _deny(f"❌ Tool call `{tool_name}` denied: {exc}")
+        verdict = None
+        if decision is not None:
+            verdict = self._policy_verdict(tool_name, frozen if frozen is not None else tool_args)
+            if verdict is not None:
+                decision = {"deny": None, "read": False, "standing": False}.get(verdict, True)
+
         # ── Hard block ────────────────────────────────────────────────────────
         if decision is None:
             if self.dry_run:
@@ -551,11 +677,19 @@ class ApprovalMiddleware(Middleware):
                 args=tool_args,
                 decision="passed",
                 risk=risk,
-                reason="allowed without approval",
+                reason=f"policy: {verdict}" if verdict else "allowed without approval",
                 mode=self.mode,
                 duration_ms=timer.elapsed_ms(),
             )
-            return await call_next(context)
+            if verdict == "standing" and self.journal is not None and frozen is not None:
+                key, early = self._journal_begin(tool_name, frozen)
+                if early is not None:
+                    return early
+                try:
+                    return await self._dispatch(context, call_next, frozen, journal_key=key)
+                finally:
+                    self.journal.deny(key)  # no-op unless still PENDING
+            return await self._dispatch(context, call_next, frozen)
 
         # ── Dry-run: would need approval but pass through ─────────────────────
         if self.dry_run:
@@ -577,7 +711,7 @@ class ApprovalMiddleware(Middleware):
             return await call_next(context)
 
         approval_key = self._approval_key(tool_name, tool_args, risk)
-        if self._is_approval_cached(approval_key):
+        if self.journal is None and self._is_approval_cached(approval_key):
             self.audit.log(
                 server=self.server_name,
                 tool=tool_name,
@@ -591,9 +725,16 @@ class ApprovalMiddleware(Middleware):
             return await call_next(context)
 
         lock = self._approval_locks.setdefault(approval_key, asyncio.Lock())
+        journal_key: str | None = None
+        approval_args = freeze_args(frozen) if frozen is not None else tool_args
 
         try:
             async with lock:
+                if self.journal is not None and frozen is not None:
+                    journal_key, early = self._journal_begin(tool_name, frozen)
+                    if early is not None:
+                        return early
+
                 if self._is_approval_cached(approval_key):
                     self.audit.log(
                         server=self.server_name,
@@ -605,13 +746,13 @@ class ApprovalMiddleware(Middleware):
                         mode=self.mode,
                         duration_ms=timer.elapsed_ms(),
                     )
-                    return await call_next(context)
+                    return await self._dispatch(context, call_next, frozen, journal_key=journal_key)
 
                 # ── Delegate to approval engine ───────────────────────────────
                 approval_ctx = ApprovalContext(
                     server_name=self.server_name,
                     tool_name=tool_name,
-                    args=tool_args,
+                    args=approval_args,
                     risk=risk,
                     description=description,
                     reason=reason,
@@ -663,7 +804,7 @@ class ApprovalMiddleware(Middleware):
                         second_ctx = ApprovalContext(
                             server_name=self.server_name,
                             tool_name=tool_name,
-                            args=tool_args,
+                            args=approval_args,
                             risk=risk,
                             description=description,
                             reason=(reason + " | Final confirmation required").strip(" |"),
@@ -691,7 +832,14 @@ class ApprovalMiddleware(Middleware):
                         mode=self.mode,
                         duration_ms=timer.elapsed_ms(),
                     )
-                    return await call_next(context)
+                    return await self._dispatch(
+                        context,
+                        call_next,
+                        frozen,
+                        journal_key=journal_key,
+                        approved_args=approval_args if frozen is not None else None,
+                        reply_id=approval_ctx.reply_id,
+                    )
 
                 self.audit.log(
                     server=self.server_name,
@@ -713,4 +861,5 @@ class ApprovalMiddleware(Middleware):
         finally:
             # Locks are lightweight; skip cleanup to avoid TOCTOU race.
             # The dict grows at most to the number of unique approval keys seen.
-            pass
+            if journal_key is not None and self.journal is not None:
+                self.journal.deny(journal_key)  # no-op unless still PENDING

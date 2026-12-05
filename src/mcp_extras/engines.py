@@ -62,6 +62,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .transports import ApprovalTransport, TransportPolicy, build_whatsapp_transport
+from .waha_binding import POLL_OPTIONS, ApprovalBinding
 
 if TYPE_CHECKING:
     import mcp.types as mt
@@ -87,6 +88,9 @@ class ApprovalContext:
     #: MCP session context (FastMCP ``Context``); only useful for
     #: :class:`ElicitationEngine`.  Other engines may ignore this.
     fastmcp_context: Any | None = None
+    #: Set by engines that bind decisions to a specific reply (e.g.
+    #: ``WAHAEngine(strict_binding=True)``); consumed once by the journal.
+    reply_id: str | None = None
 
 
 # ── Abstract base ─────────────────────────────────────────────────────────────
@@ -316,6 +320,7 @@ class WhatsAppEngine(ApprovalEngine):
 
 _WAHA_APPROVE_WORDS = frozenset({"👍", "✅", "yes", "YES", "Yes", "ok", "OK", "approve", "y", "Y"})
 _WAHA_DENY_WORDS = frozenset({"❌", "no", "NO", "No", "deny", "denied", "n", "N", "cancel"})
+_STRICT_MAX_MESSAGE_BYTES = 12000
 
 
 class WAHAEngine(ApprovalEngine):
@@ -345,10 +350,22 @@ class WAHAEngine(ApprovalEngine):
     poll_interval:
         Seconds between message-list polls (default: 2).
 
+    strict_binding:
+        Opt-in.  Send the full request plus a native **Approve / Deny** poll
+        and accept only decisions bound to that exact prompt (see
+        :mod:`mcp_extras.waha_binding`).  Decisions arrive via
+        :meth:`handle_event` (HMAC-verified webhooks) or message history.
+    aliases:
+        Extra sender ids that identify the approver (e.g. ``@lid`` ids),
+        mapped to their canonical ``@c.us`` id.  Used with ``strict_binding``.
+
     Approval / denial keywords
     --------------------------
     Approve: 👍  ✅  yes  ok  approve  y  (case variants)
     Deny:    ❌  no  deny  denied  cancel  n  (case variants)
+
+    With ``strict_binding=True`` only the poll or the exact words
+    ``approve`` / ``approved`` / ``deny`` / ``denied`` count.
     """
 
     def __init__(
@@ -359,6 +376,9 @@ class WAHAEngine(ApprovalEngine):
         api_key: str = "",
         timeout: float = 300.0,
         poll_interval: float = 2.0,
+        *,
+        strict_binding: bool = False,
+        aliases: dict[str, str] | None = None,
     ) -> None:
         if not chat_id:
             raise ValueError("WAHAEngine requires chat_id (e.g. '15550000001@c.us')")
@@ -369,6 +389,11 @@ class WAHAEngine(ApprovalEngine):
         self.api_key = api_key
         self.timeout = timeout
         self.poll_interval = poll_interval
+        self.strict_binding = strict_binding
+        self.aliases = dict(aliases or {})
+        self._binding: ApprovalBinding | None = None
+        self._consumed_replies: set[str] = set()
+        self._decided = asyncio.Event()
         # Serialise approvals — only one pending request at a time.
         # asyncio.Lock() is safe to create without a running loop in Python 3.10+.
         self._lock = asyncio.Lock()
@@ -404,6 +429,9 @@ class WAHAEngine(ApprovalEngine):
         return "\n".join(lines)
 
     async def request_approval(self, ctx: ApprovalContext) -> bool | None:
+        if self.strict_binding:
+            return await self._request_bound(ctx)
+
         import httpx
 
         message = self._build_message(ctx)
@@ -483,6 +511,148 @@ class WAHAEngine(ApprovalEngine):
 
             print(f"[approval-proxy] WAHAEngine: ⏱ timeout for `{ctx.tool_name}`", file=sys.stderr)
             return False
+
+    # ── Strict binding (opt-in) ───────────────────────────────────────────
+
+    def handle_event(self, event: dict) -> bool:
+        """Feed an inbound WAHA ``message`` / ``poll.vote`` event.
+
+        Call only after verifying the webhook signature (see
+        :func:`mcp_extras.waha_binding.verify_webhook_hmac`).  Returns
+        ``True`` if the event was accepted as the decision for the pending
+        prompt; stale, replayed, forwarded or foreign events return ``False``.
+        """
+        binding = self._binding
+        if binding is None or not binding.evaluate(event, self._consumed_replies):
+            return False
+        self._decided.set()
+        return True
+
+    def _build_strict_message(self, ctx: ApprovalContext) -> str:
+        lines = [f"🔐 *Approval required* — {ctx.risk.upper()} risk", f"Tool: {ctx.tool_name}"]
+        if ctx.server_name:
+            lines.append(f"Server: {ctx.server_name}")
+        if ctx.description:
+            lines.append(ctx.description.strip())
+        if ctx.reason:
+            lines.append(ctx.reason)
+        if ctx.args:
+            lines += ["", json.dumps(ctx.args, indent=2, ensure_ascii=False, sort_keys=True)]
+        lines += [
+            "",
+            "Vote in the poll below, or reply approve / deny. Nothing runs before approval.",
+        ]
+        return "\n".join(lines)
+
+    async def _request_bound(self, ctx: ApprovalContext) -> bool | None:
+        import time
+
+        import httpx
+
+        message = self._build_strict_message(ctx)
+        if len(message.encode("utf-8")) > _STRICT_MAX_MESSAGE_BYTES:
+            print(
+                f"[approval-proxy] WAHAEngine: request too large for `{ctx.tool_name}`",
+                file=sys.stderr,
+            )
+            return False  # never approve a truncated payload
+
+        async with self._get_lock():
+            self._decided.clear()
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+                sent_at = time.time()
+                try:
+                    resp = await client.post(
+                        f"{self.waha_url}/api/sendText",
+                        json={
+                            "chatId": self.chat_id,
+                            "text": message,
+                            "session": self.session,
+                            "linkPreview": False,
+                        },
+                        headers=self._headers(),
+                    )
+                    resp.raise_for_status()
+                    receipt = resp.json()
+                except Exception as exc:
+                    print(f"[approval-proxy] WAHAEngine: send failed: {exc}", file=sys.stderr)
+                    return None
+                binding = ApprovalBinding(
+                    approver=self.chat_id,
+                    session=self.session,
+                    prompt_id="",
+                    sent_at=sent_at,
+                    expires_at=sent_at + self.timeout,
+                    aliases=self.aliases,
+                )
+                prompt_id = binding.message_identity(receipt)
+                if not prompt_id:
+                    return False  # cannot bind replies to an unidentifiable prompt
+                binding.prompt_id = prompt_id
+                key = receipt.get("key") if isinstance(receipt, dict) else None
+                binding.raw_prompt_id = key.get("id") if isinstance(key, dict) else None
+
+                try:
+                    resp = await client.post(
+                        f"{self.waha_url}/api/sendPoll",
+                        json={
+                            "chatId": self.chat_id,
+                            "session": self.session,
+                            "reply_to": prompt_id,
+                            "poll": {
+                                "name": f"Approve {ctx.tool_name}?"[:200],
+                                "options": list(POLL_OPTIONS),
+                                "multipleAnswers": False,
+                            },
+                        },
+                        headers=self._headers(),
+                    )
+                    resp.raise_for_status()
+                    binding.poll_id = binding.message_identity(resp.json())
+                except Exception as exc:
+                    print(
+                        f"[approval-proxy] WAHAEngine: poll send failed, text fallback only: {exc}",
+                        file=sys.stderr,
+                    )
+
+                self._binding = binding
+                history = asyncio.create_task(self._poll_history(client, binding))
+                try:
+                    await asyncio.wait_for(
+                        self._decided.wait(), max(0.0, binding.expires_at - time.time())
+                    )
+                except TimeoutError:
+                    print(
+                        f"[approval-proxy] WAHAEngine: ⏱ timeout for `{ctx.tool_name}`",
+                        file=sys.stderr,
+                    )
+                    return False
+                finally:
+                    self._binding = None
+                    history.cancel()
+                    await asyncio.gather(history, return_exceptions=True)
+                ctx.reply_id = binding.reply_id
+                return bool(binding.decision)
+
+    async def _poll_history(self, client: Any, binding: ApprovalBinding) -> None:
+        """Fallback when no webhook is wired: feed recent messages through the binding."""
+        url = f"{self.waha_url}/api/{self.session}/chats/{self.chat_id}/messages"
+        while not self._decided.is_set():
+            await asyncio.sleep(self.poll_interval)
+            try:
+                resp = await client.get(
+                    url, params={"limit": 20, "downloadMedia": "false"}, headers=self._headers()
+                )
+                resp.raise_for_status()
+                messages = resp.json()
+            except Exception:
+                continue  # history is best-effort; never ends the approval window
+            if isinstance(messages, list):
+                for item in messages:
+                    if self.handle_event(
+                        {"event": "message", "session": self.session, "payload": item}
+                    ):
+                        return
 
 
 # ── Webhook engine ───────────────────────────────────────────────────────────
