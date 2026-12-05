@@ -37,6 +37,10 @@ Examples::
 
     # 30-second elicitation timeout, auto-deny on timeout
     approval-proxy --upstream ./mcp.json --timeout 30 --timeout-action deny
+
+    # Approve from your phone (secrets via env, see docs/channels.md)
+    NTFY_TOPIC=my-approvals approval-proxy --upstream ./mcp.json --engine ntfy
+    TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... approval-proxy -u ./mcp.json --engine telegram
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ import click
 from rich.console import Console
 
 from . import __version__
-from .config import ProxyConfig, load_upstream_config
+from .config import ProxyConfig, build_channel_engine, load_upstream_config
 from .proxy import build_proxy
 
 console = Console(stderr=True)
@@ -230,6 +234,22 @@ def _is_pattern(s: str) -> bool:
     help="Bind port (sse/streamable-http only)",
     show_default=True,
 )
+@click.option(
+    "--engine",
+    "engine_name",
+    default=None,
+    type=click.Choice(["elicitation", "ntfy", "telegram", "slack"]),
+    help="Approval channel (default: elicitation, or approvalProxy.engine)",
+    show_default=False,
+)
+@click.option(
+    "--engine-option",
+    "engine_option",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Non-secret engine option, e.g. topic=my-approvals (secrets: use env vars)",
+    show_default=False,
+)
 @click.version_option(version=__version__)
 def main(
     upstream: str,
@@ -253,6 +273,8 @@ def main(
     transport: str,
     host: str,
     port: int,
+    engine_name: str | None = None,
+    engine_option: tuple[str, ...] = (),
 ) -> None:
     """Transparent MCP approval proxy."""
     import contextlib
@@ -281,6 +303,8 @@ def main(
                 transport=transport,
                 host=host,
                 port=port,
+                engine_name=engine_name,
+                engine_option=engine_option,
             )
         )
         if transport_mode == "stdio":
@@ -313,6 +337,8 @@ async def _run(
     transport: str,
     host: str,
     port: int,
+    engine_name: str | None = None,
+    engine_option: tuple[str, ...] = (),
 ) -> None:
     """Async run implementation."""
     servers, file_proxy_cfg = load_upstream_config(Path(upstream))
@@ -398,6 +424,22 @@ async def _run(
     always_deny = [t for t in raw_deny if not _is_pattern(t)]
     deny_patterns = [t for t in raw_deny if _is_pattern(t)]
 
+    engine_options = dict(file_proxy_cfg.engine_options)
+    for item in engine_option:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            console.print(f"[red]Error:[/red] --engine-option expects KEY=VALUE, got {item!r}")
+            raise SystemExit(1)
+        engine_options[key.strip()] = value
+    selected_engine = engine_name or file_proxy_cfg.engine
+    try:
+        engine = build_channel_engine(
+            selected_engine, engine_options, default_timeout=proxy_cfg.default_timeout or 300.0
+        )
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise SystemExit(1) from exc
+
     proxy = await build_proxy(
         server_cfg=server_cfg,
         proxy_cfg=proxy_cfg,
@@ -406,6 +448,7 @@ async def _run(
         always_deny=always_deny,
         allow_patterns=allow_patterns,
         deny_patterns=deny_patterns,
+        engine=engine,
     )
 
     flags = []
@@ -417,7 +460,7 @@ async def _run(
 
     console.print(
         f"[cyan][approval-proxy][/cyan] {server_cfg.name!r}  "
-        f"mode={mode}  transport={transport}"
+        f"mode={mode}  transport={transport}  engine={selected_engine}"
         f"{flag_str}",
     )
 

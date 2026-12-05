@@ -33,6 +33,9 @@ from .engines import (
     WebhookEngine,
     WhatsAppEngine,
 )
+from .engines_ntfy import NtfyEngine
+from .engines_slack import SlackEngine, parse_interaction_body, verify_slack_signature
+from .engines_telegram import TelegramEngine
 from .errors import (
     ApprovalPolicyError,
     ApprovalProxyError,
@@ -65,6 +68,11 @@ __all__ = [
     "WhatsAppEngine",
     "CallbackEngine",
     "ChainedEngine",
+    "NtfyEngine",
+    "TelegramEngine",
+    "SlackEngine",
+    "verify_slack_signature",
+    "parse_interaction_body",
     # Errors
     "ApprovalProxyError",
     "ApprovalPolicyError",
