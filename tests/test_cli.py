@@ -190,3 +190,33 @@ def test_cli_port_validation(cli_runner):
             assert result.exit_code == 0 or mock_build.called
     finally:
         Path(config_path).unlink()
+
+
+def test_cli_inline_command_builds_server(cli_runner, monkeypatch):
+    """`approval-proxy -- cmd args` wraps the command without a config file."""
+    import mcp_extras.__main__ as cli
+
+    seen = {}
+
+    async def fake_build_proxy(server_cfg, proxy_cfg, *a, **kw):
+        seen["cmd"] = (server_cfg.name, server_cfg.command, server_cfg.args)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "build_proxy", fake_build_proxy)
+    result = cli_runner.invoke(
+        main, ["--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["cmd"] == (
+        "upstream",
+        "npx",
+        ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+    )
+
+
+def test_cli_rejects_both_upstream_and_command(cli_runner, tmp_path):
+    cfg = tmp_path / "m.json"
+    cfg.write_text('{"command": "echo"}')
+    result = cli_runner.invoke(main, ["--upstream", str(cfg), "--", "echo"])
+    assert result.exit_code != 0
+    assert "either" in result.output

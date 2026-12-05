@@ -54,7 +54,7 @@ import click
 from rich.console import Console
 
 from . import __version__
-from .config import ProxyConfig, build_channel_engine, load_upstream_config
+from .config import ProxyConfig, ServerConfig, build_channel_engine, load_upstream_config
 from .proxy import build_proxy
 
 console = Console(stderr=True)
@@ -79,10 +79,11 @@ def _is_pattern(s: str) -> bool:
 @click.option(
     "--upstream",
     "-u",
-    required=True,
+    default=None,
     type=click.Path(exists=True),
     metavar="FILE",
-    help="Path to upstream MCP server config JSON (Claude Desktop / claude.json format)",
+    help="Upstream MCP server config JSON (Claude Desktop / claude.json format). "
+    "Alternative: pass the server command after `--`.",
     show_default=False,
 )
 @click.option(
@@ -275,9 +276,10 @@ def _is_pattern(s: str) -> bool:
     help="Non-secret engine option, e.g. topic=my-approvals (secrets: use env vars)",
     show_default=False,
 )
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
 @click.version_option(version=__version__)
 def main(
-    upstream: str,
+    upstream: str | None,
     server: str | None,
     mode: str,
     allow: tuple[str, ...],
@@ -303,8 +305,14 @@ def main(
     port: int,
     engine_name: str | None = None,
     engine_option: tuple[str, ...] = (),
+    command: tuple[str, ...] = (),
 ) -> None:
-    """Transparent MCP approval proxy."""
+    """Transparent MCP approval proxy.
+
+    Wrap a server directly: approval-proxy -- npx -y @modelcontextprotocol/server-filesystem /tmp
+    """
+    if bool(upstream) == bool(command):
+        raise click.UsageError("Give either --upstream FILE or a server command after `--`.")
     import contextlib
 
     with contextlib.suppress(KeyboardInterrupt):
@@ -336,6 +344,7 @@ def main(
                 port=port,
                 engine_name=engine_name,
                 engine_option=engine_option,
+                command=command,
             )
         )
         if transport_mode == "stdio":
@@ -347,7 +356,7 @@ def main(
 
 
 async def _run(
-    upstream: str,
+    upstream: str | None,
     server: str | None,
     mode: str,
     allow: tuple[str, ...],
@@ -373,9 +382,16 @@ async def _run(
     journal: str | None = None,
     policy: str | None = None,
     schema_revision: str | None = None,
+    command: tuple[str, ...] = (),
 ) -> None:
     """Async run implementation."""
-    servers, file_proxy_cfg = load_upstream_config(Path(upstream))
+    if command:
+        servers = [
+            ServerConfig(name=server or "upstream", command=command[0], args=list(command[1:]))
+        ]
+        file_proxy_cfg = ProxyConfig()
+    else:
+        servers, file_proxy_cfg = load_upstream_config(Path(upstream))
 
     if not servers:
         console.print(f"[red]Error:[/red] No servers found in {upstream}")
