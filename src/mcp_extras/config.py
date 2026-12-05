@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -60,6 +61,7 @@ _VALID_TIMEOUT_ACTIONS = {"approve", "deny"}
 _VALID_FAILURE_ACTIONS = {"deny", "fallback"}
 _DEFAULT_RETRYABLE_STATUS_CODES = [408, 409, 425, 429, 500, 502, 503, 504]
 _VALID_DEDUPE_FIELDS = {"server", "tool", "args", "risk"}
+_VALID_ENGINES = {"elicitation", "ntfy", "telegram", "slack"}
 
 
 class ServerConfig(BaseModel):
@@ -207,6 +209,19 @@ class ProxyConfig(BaseSettings):
     approval_auth_token: str | None = None
     approval_dedupe_key_fields: list[str] = ["server", "tool", "args"]
     approval_dedupe_arg_keys: list[str] = []
+    #: Approval channel: elicitation (default) | ntfy | telegram | slack.
+    engine: str = "elicitation"
+    #: Channel options (camelCase keys, see docs/channels.md).  Secrets
+    #: should come from environment variables instead.
+    engine_options: dict = {}
+
+    @field_validator("engine")
+    @classmethod
+    def validate_engine(cls, v: str) -> str:
+        v = v.lower()
+        if v not in _VALID_ENGINES:
+            raise ValueError(f"engine must be one of {sorted(_VALID_ENGINES)}")
+        return v
 
     @field_validator("default_timeout_action")
     @classmethod
@@ -350,7 +365,97 @@ def _parse_proxy_config(section: dict) -> ProxyConfig:
         ],
         "approval_dedupe_arg_keys": [str(v) for v in section.get("approvalDedupeArgKeys", [])],
     }
+    if "engine" in section:
+        normalized["engine"] = str(section["engine"])
+    if "engineOptions" in section:
+        normalized["engine_options"] = dict(section["engineOptions"])
     return ProxyConfig(**normalized)
+
+
+def _split_ids(value: object) -> list[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [v.strip() for v in str(value).split(",") if v.strip()]
+
+
+def build_channel_engine(
+    name: str,
+    options: Mapping[str, object] | None = None,
+    env: Mapping[str, str] | None = None,
+    default_timeout: float = 300.0,
+):
+    """Build a push-channel approval engine (ntfy / telegram / slack).
+
+    Values come from *options* (``approvalProxy.engineOptions``, camelCase)
+    first, then from environment variables.  Secrets (tokens, webhook URLs)
+    should be supplied via env.  Returns ``None`` for ``"elicitation"``.
+
+    ===========  ==========================  =====================
+    engine       option                      env var
+    ===========  ==========================  =====================
+    ntfy         ``topic`` (required)        ``NTFY_TOPIC``
+    ntfy         ``serverUrl``               ``NTFY_URL``
+    ntfy         ``replyTopic``              ``NTFY_REPLY_TOPIC``
+    ntfy         ``token``                   ``NTFY_TOKEN``
+    telegram     ``chatId`` (required)       ``TELEGRAM_CHAT_ID``
+    telegram     ``botToken`` (required)     ``TELEGRAM_BOT_TOKEN``
+    telegram     ``allowedUserIds``          ``TELEGRAM_ALLOWED_USER_IDS``
+    slack        ``webhookUrl`` (required)   ``SLACK_WEBHOOK_URL``
+    slack        ``appToken``                ``SLACK_APP_TOKEN``
+    slack        ``allowedUserIds``          ``SLACK_ALLOWED_USER_IDS``
+    all          ``timeout``                 —
+    ===========  ==========================  =====================
+    """
+    opts = dict(options or {})
+    environ = os.environ if env is None else env
+
+    def get(key: str, env_key: str, default: object = None) -> object:
+        value = opts.get(key)
+        if value in (None, ""):
+            value = environ.get(env_key) or default
+        return value
+
+    def require(key: str, env_key: str) -> str:
+        value = get(key, env_key)
+        if not value:
+            raise ValueError(f"engine {name!r} requires {key!r} option or ${env_key}")
+        return str(value)
+
+    timeout = float(opts.get("timeout", default_timeout))  # type: ignore[arg-type]
+    name = name.lower()
+    if name == "elicitation":
+        return None
+    if name == "ntfy":
+        from .engines_ntfy import NtfyEngine
+
+        return NtfyEngine(
+            topic=require("topic", "NTFY_TOPIC"),
+            server_url=str(get("serverUrl", "NTFY_URL", "https://ntfy.sh")),
+            reply_topic=(str(get("replyTopic", "NTFY_REPLY_TOPIC") or "") or None),
+            auth_token=(str(get("token", "NTFY_TOKEN") or "") or None),
+            timeout=timeout,
+        )
+    if name == "telegram":
+        from .engines_telegram import TelegramEngine
+
+        return TelegramEngine(
+            bot_token=require("botToken", "TELEGRAM_BOT_TOKEN"),
+            chat_id=require("chatId", "TELEGRAM_CHAT_ID"),
+            allowed_user_ids=_split_ids(get("allowedUserIds", "TELEGRAM_ALLOWED_USER_IDS")),
+            timeout=timeout,
+        )
+    if name == "slack":
+        from .engines_slack import SlackEngine
+
+        return SlackEngine(
+            webhook_url=require("webhookUrl", "SLACK_WEBHOOK_URL"),
+            app_token=(str(get("appToken", "SLACK_APP_TOKEN") or "") or None),
+            allowed_user_ids=_split_ids(get("allowedUserIds", "SLACK_ALLOWED_USER_IDS")),
+            timeout=timeout,
+        )
+    raise ValueError(f"unknown engine {name!r}; expected one of {sorted(_VALID_ENGINES)}")
 
 
 def _parse_server_entry(name: str, entry: dict) -> ServerConfig:

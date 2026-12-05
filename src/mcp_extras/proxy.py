@@ -12,6 +12,7 @@ from fastmcp.server import create_proxy
 
 from .audit import AuditLogger
 from .config import ProxyConfig, ServerConfig
+from .engines import ApprovalEngine
 from .middleware import ApprovalMiddleware
 
 
@@ -36,6 +37,7 @@ async def build_proxy(
     always_deny: list[str],
     allow_patterns: list[str] | None = None,
     deny_patterns: list[str] | None = None,
+    engine: ApprovalEngine | None = None,
 ):
     """
     Connect to the upstream MCP server, pre-fetch the tool list for annotation
@@ -58,6 +60,8 @@ async def build_proxy(
         Global fnmatch allow patterns.
     deny_patterns:
         Global fnmatch deny patterns.
+    engine:
+        Optional approval engine (default: MCP elicitation).
     """
     transport = _build_transport(server_cfg)
     client = Client(transport)
@@ -145,6 +149,7 @@ async def build_proxy(
         approval_retry_max_backoff_seconds=effective_retry_max_backoff,
         approval_dedupe_key_fields=effective_dedupe_fields,
         approval_dedupe_arg_keys=effective_dedupe_arg_keys,
+        engine=engine,
     )
 
     proxy = create_proxy(client, name=f"approval-proxy/{server_cfg.name}")
