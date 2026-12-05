@@ -29,7 +29,10 @@ Supported config formats
         "dryRun":              false,
         "auditLog":            "/tmp/mcp-approvals.jsonl",
         "defaultTimeout":      120,
-        "defaultTimeoutAction": "deny"
+        "defaultTimeoutAction": "deny",
+        "journalPath":         null,
+        "policyPath":          null,
+        "schemaRevision":      ""
       }
     }
 
@@ -223,6 +226,12 @@ class ProxyConfig(BaseSettings):
             raise ValueError(f"engine must be one of {sorted(_VALID_ENGINES)}")
         return v
 
+    # Opt-in durable approvals (see docs/durable-approvals.md)
+    journal_path: str | None = None
+    policy_path: str | None = None
+    policy_check_permissions: bool = False
+    schema_revision: str = ""
+
     @field_validator("default_timeout_action")
     @classmethod
     def validate_default_timeout_action(cls, v: str) -> str:
@@ -364,6 +373,10 @@ def _parse_proxy_config(section: dict) -> ProxyConfig:
             for v in section.get("approvalDedupeKeyFields", ["server", "tool", "args"])
         ],
         "approval_dedupe_arg_keys": [str(v) for v in section.get("approvalDedupeArgKeys", [])],
+        "journal_path": section.get("journalPath"),
+        "policy_path": section.get("policyPath"),
+        "policy_check_permissions": bool(section.get("policyCheckPermissions", False)),
+        "schema_revision": str(section.get("schemaRevision", "")),
     }
     if "engine" in section:
         normalized["engine"] = str(section["engine"])

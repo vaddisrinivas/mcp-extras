@@ -42,7 +42,9 @@ from .errors import (
     ApprovalTimeoutError,
     ApprovalTransportError,
 )
+from .journal import EffectJournal
 from .middleware import ApprovalMiddleware
+from .policy import ApprovalPolicy
 from .proxy import build_proxy
 from .transports import (
     ApprovalTransport,
@@ -82,6 +84,8 @@ __all__ = [
     "approval_required",
     # Infra
     "AuditLogger",
+    "EffectJournal",
+    "ApprovalPolicy",
     "ProxyConfig",
     "ServerConfig",
     "build_proxy",

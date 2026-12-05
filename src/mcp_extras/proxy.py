@@ -13,6 +13,7 @@ from fastmcp.server import create_proxy
 from .audit import AuditLogger
 from .config import ProxyConfig, ServerConfig
 from .engines import ApprovalEngine
+from .journal import EffectJournal
 from .middleware import ApprovalMiddleware
 
 
@@ -127,6 +128,7 @@ async def build_proxy(
     )
 
     audit = AuditLogger(path=proxy_cfg.audit_log, dry_run=proxy_cfg.dry_run)
+    journal = EffectJournal(proxy_cfg.journal_path) if proxy_cfg.journal_path else None
 
     middleware = ApprovalMiddleware(
         mode=effective_mode,
@@ -150,6 +152,10 @@ async def build_proxy(
         approval_dedupe_key_fields=effective_dedupe_fields,
         approval_dedupe_arg_keys=effective_dedupe_arg_keys,
         engine=engine,
+        journal=journal,
+        policy=proxy_cfg.policy_path,
+        policy_check_permissions=proxy_cfg.policy_check_permissions,
+        schema_revision=proxy_cfg.schema_revision,
     )
 
     proxy = create_proxy(client, name=f"approval-proxy/{server_cfg.name}")
@@ -174,7 +180,11 @@ async def build_proxy(
                     f"[approval-proxy] Warning: could not pre-fetch tool list: {exc}",
                     file=sys.stderr,
                 )
-            yield
+            try:
+                yield
+            finally:
+                if journal is not None:
+                    journal.close()
 
     proxy.lifespan = _augmented_lifespan
     proxy.add_middleware(middleware)
