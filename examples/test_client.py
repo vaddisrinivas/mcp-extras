@@ -32,9 +32,7 @@ async def main():
 
         # Call write tool (should trigger webhook approval)
         print("--- Calling write_file (write-like, approval required) ---")
-        result = await client.call_tool(
-            "write_file", {"path": "/tmp/test.txt", "content": "hello"}
-        )
+        result = await client.call_tool("write_file", {"path": "/tmp/test.txt", "content": "hello"})
         print(f"Result: {result}\n")
 
         # Call delete tool (should trigger webhook approval, high risk)

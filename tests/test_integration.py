@@ -102,7 +102,7 @@ class TestApprovalFlows:
 
         call_next.assert_awaited_once()
         assert ctx.fastmcp_context.elicit.await_count == 0
-        assert not result.isError
+        assert not result.is_error
 
     async def test_write_approved_passes_through(self):
         mw = await _build_middleware()
@@ -114,7 +114,7 @@ class TestApprovalFlows:
 
         fastmcp_ctx.elicit.assert_awaited_once()
         call_next.assert_awaited_once()
-        assert not result.isError
+        assert not result.is_error
 
     async def test_write_denied_returns_error(self):
         mw = await _build_middleware()
@@ -124,7 +124,7 @@ class TestApprovalFlows:
         result = await mw.on_call_tool(ctx, AsyncMock())
 
         fastmcp_ctx.elicit.assert_awaited_once()
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_delete_requires_elicitation(self):
         mw = await _build_middleware()
@@ -143,7 +143,7 @@ class TestApprovalFlows:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -183,7 +183,7 @@ class TestModes:
         result = await mw.on_call_tool(ctx, AsyncMock())
 
         fastmcp_ctx.elicit.assert_not_awaited()
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_always_allow_bypasses_elicitation(self):
         mw = await _build_middleware(mode="all")
@@ -203,7 +203,7 @@ class TestModes:
 
         result = await mw.on_call_tool(ctx, AsyncMock())
 
-        assert result.isError is True
+        assert result.is_error is True
 
     async def test_allow_pattern_bypasses(self):
         mw = await _build_middleware(mode="all", allow_patterns=["read_*"])

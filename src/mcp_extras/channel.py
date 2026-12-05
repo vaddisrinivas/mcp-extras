@@ -47,10 +47,7 @@ import anyio
 from fastmcp import FastMCP
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
-from mcp.types import (
-    JSONRPCMessage,
-    JSONRPCNotification,
-)
+from mcp.types import JSONRPCNotification
 
 _CHANNEL_METHOD = "notifications/claude/channel"
 _PERMISSION_REQUEST_METHOD = "notifications/claude/channel/permission_request"
@@ -61,9 +58,7 @@ ContentTransformer = Callable[[str, dict], tuple[str, dict]]
 
 def _notif(method: str, params: dict) -> SessionMessage:
     """Build an MCP SessionMessage notification."""
-    return SessionMessage(
-        JSONRPCMessage(root=JSONRPCNotification(jsonrpc="2.0", method=method, params=params))
-    )
+    return SessionMessage(JSONRPCNotification(jsonrpc="2.0", method=method, params=params))
 
 
 class ChannelServer:
@@ -142,10 +137,13 @@ class ChannelServer:
             return
         with contextlib.suppress(Exception):
             await self._write_stream.send(
-                _notif(_PERMISSION_VERDICT_METHOD, {
-                    "request_id": request_id,
-                    "behavior": behavior,
-                })
+                _notif(
+                    _PERMISSION_VERDICT_METHOD,
+                    {
+                        "request_id": request_id,
+                        "behavior": behavior,
+                    },
+                )
             )
 
     async def signal_tools_changed(self) -> None:
@@ -163,18 +161,14 @@ class ChannelServer:
 
             if meta.get("_tools_changed"):
                 with contextlib.suppress(Exception):
-                    await write_stream.send(
-                        _notif("notifications/tools/list_changed", {})
-                    )
+                    await write_stream.send(_notif("notifications/tools/list_changed", {}))
                 continue
 
             if self._content_transformer:
                 content, meta = self._content_transformer(content, meta)
 
             try:
-                await write_stream.send(
-                    _notif(_CHANNEL_METHOD, {"content": content, "meta": meta})
-                )
+                await write_stream.send(_notif(_CHANNEL_METHOD, {"content": content, "meta": meta}))
             except Exception as e:
                 print(f"[{self.name}] notify failed: {e}", file=sys.stderr, flush=True)
 
@@ -194,6 +188,7 @@ class ChannelServer:
 
     def _install_signals(self) -> None:
         """Install SIGTERM/SIGINT handlers for graceful shutdown."""
+
         def _shutdown(*_args: Any) -> None:
             for hook in self._shutdown_hooks:
                 with contextlib.suppress(Exception):
@@ -213,12 +208,15 @@ class ChannelServer:
         init_opts = self._build_init_options()
         self._install_signals()
 
-        async with self.server._lifespan_manager():
-            async with stdio_server() as (rs, ws), anyio.create_task_group() as tg:
-                tg.start_soon(self.server._mcp_server.run, rs, ws, init_opts)
-                tg.start_soon(self._drain_notifications, ws)
-                for task in extra_tasks or []:
-                    tg.start_soon(task)
+        async with (
+            self.server._lifespan_manager(),
+            stdio_server() as (rs, ws),
+            anyio.create_task_group() as tg,
+        ):
+            tg.start_soon(self.server._mcp_server.run, rs, ws, init_opts)
+            tg.start_soon(self._drain_notifications, ws)
+            for task in extra_tasks or []:
+                tg.start_soon(task)
 
     async def run_sse(
         self,
@@ -259,9 +257,7 @@ class ChannelServer:
 
         async with self.server._lifespan_manager(), anyio.create_task_group() as tg:
             tg.start_soon(
-                uvicorn.Server(
-                    uvicorn.Config(app, host=host, port=port, log_level="warning")
-                ).serve
+                uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning")).serve
             )
             for task in extra_tasks or []:
                 tg.start_soon(task)

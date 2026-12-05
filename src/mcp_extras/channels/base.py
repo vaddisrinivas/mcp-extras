@@ -66,8 +66,8 @@ class ApprovalChannel(ApprovalEngine):
             tool_name=ctx.tool_name,
             arguments=ctx.args,
             tool_description=ctx.description,
-            destructive_hint=(ctx.annotations.destructiveHint if ctx.annotations else False),
-            read_only_hint=(ctx.annotations.readOnlyHint if ctx.annotations else False),
+            destructive_hint=(ctx.annotations.destructive_hint if ctx.annotations else False),
+            read_only_hint=(ctx.annotations.read_only_hint if ctx.annotations else False),
         )
         result = await self.request(req)
         return result.approved

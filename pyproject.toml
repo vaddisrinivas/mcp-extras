@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-extras"
-version = "0.3.0"
+version = "0.4.0"
 description = "MCP extras — approval proxy middleware + Claude Code channel SDK for Python"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -18,9 +18,14 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
     "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Framework :: AsyncIO",
+    "Topic :: Security",
 ]
 dependencies = [
-    "fastmcp>=3.0.0",
+    "fastmcp>=4.2.7",
     "httpx>=0.27.0",
     "anyio>=4.0.0",
     "click>=8.0",
@@ -28,6 +33,10 @@ dependencies = [
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/vaddisrinivas/mcp-extras"
+Issues = "https://github.com/vaddisrinivas/mcp-extras/issues"
 
 [project.scripts]
 approval-proxy = "mcp_extras.__main__:main"
@@ -49,6 +58,7 @@ packages = ["src/mcp_extras", "src/mcp_approval_proxy"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 
